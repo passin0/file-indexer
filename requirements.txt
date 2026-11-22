@@ -1,0 +1,8 @@
+langchain==1.5.0
+langchain-ollama==1.1.0
+pypdf==7.1.0
+pytest==9.2.0
+# 以下為上面套件的關鍵間接依賴，一併釘住以確保重現
+langchain-core==1.8.1
+langgraph==1.2.22
+ollama==0.6.3

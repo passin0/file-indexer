@@ -1,0 +1,7 @@
+Abstract
+
+We present a benchmark for evaluating large language model agents on multi-step
+file management tasks. Agents must inspect a directory, read file contents and
+reorganize files according to a natural-language instruction. We find that
+explicit error observations reduce invalid actions by 40% compared with silent
+failures, and that most remaining errors come from path hallucination.

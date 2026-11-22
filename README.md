@@ -1,0 +1,208 @@
+# File Indexer
+
+用一句自然語言整理一個資料夾。AI agent（ReAct 架構，LangChain + 本機 Ollama 的 qwen3:8b）會掃描檔案、必要時讀取內容，再建立分類資料夾並搬移檔案。所有搬移都有紀錄，一個指令就能還原。
+
+- 只搬移檔案、建立資料夾：不刪除、不覆蓋，也不修改檔案內容。
+- 除了 Ollama，全部在 Podman 容器內執行。容器只看得到掛載進去的那一個資料夾。
+- 使用說明：[guide.md](guide.md)
+
+---
+
+## 1. 系統需求
+
+| 項目 | 需求 |
+|---|---|
+| 容器 | Podman（rootless 即可） |
+| LLM server | Ollama，在 host 上執行，只聽 `127.0.0.1:11434` 即可 |
+| 模型 | `qwen3:8b`（約 5.2 GB，需支援 tool calling） |
+| GPU | 建議 8 GB 以上的 VRAM（開發機：RTX 4060 Ti 8 GB，模型 100% 跑在 GPU）。沒有 GPU 也能執行，但會慢很多 |
+| 開發環境 | Windows + WSL2（Ubuntu），專案放在 WSL 檔案系統內，不要放在 `/mnt/c` |
+
+## 2. 安裝
+
+1. 安裝 Ollama：依 <https://ollama.com/download> 的說明安裝，並確認服務在執行（`systemctl status ollama`）。不需要把 Ollama 改成聽 `0.0.0.0`。
+2. 下載模型：
+
+   ```bash
+   ollama pull qwen3:8b
+   ```
+
+3. 取得程式：
+
+   ```bash
+   git clone <repo 網址> file_indexer
+   cd file_indexer
+   ```
+
+在 WSL 上第一次使用 rootless Podman 時，如果出現 `"/" is not a shared mount` 警告，見 §7 除錯建議。
+
+## 3. Build / Run / Test
+
+```bash
+# 建置
+podman build -t file-indexer .
+
+# 準備 demo 工作區：把 examples/workspace_template/ 複製成 ./demo_workspace（可重複執行，會清掉原本的內容）
+./scripts/reset_demo.sh
+
+# 環境自我檢查：工作區可讀寫、Ollama 可連線、模型存在
+podman run --rm --network=host -v "$PWD/demo_workspace:/workspace" file-indexer check
+
+# 執行一次整理
+podman run --rm --network=host -v "$PWD/demo_workspace:/workspace" \
+  file-indexer run "把課程講義和論文分開整理"
+
+# 還原最近一次 run
+podman run --rm -v "$PWD/demo_workspace:/workspace" file-indexer undo
+
+# 測試（不需要 Ollama）
+podman run --rm --entrypoint python file-indexer -m pytest -q
+```
+
+注意事項：
+
+- 改完程式碼要重新 build。舊的 image 會變成 `<none>`，可以用 `podman image prune` 清理。
+- 只有 `check` 和 `run` 需要連到 Ollama，所以只有這兩個要加 `--network=host`。
+- SELinux 系統（例如 Fedora）要在 volume 後面加 `:Z`，例如 `-v "$PWD/demo_workspace:/workspace:Z"`。Ubuntu 不需要。
+- `check` 為了確認工作區可寫，會建立一個 `.fi_check_` 開頭的隱藏暫存檔，並立即刪除。
+
+### 子指令
+
+進入點是 `python -m file_indexer <子指令>`，容器的 ENTRYPOINT 已經設定好，所以直接寫 `file-indexer <子指令>`。只有 `run` 會呼叫 LLM。
+
+| 子指令 | 作用 |
+|---|---|
+| `check` | 檢查工作區可讀寫、Ollama 可連線、指定的模型存在 |
+| `run "<goal>" [--max-steps N]` | 依自然語言指令執行一次整理 |
+| `scan [SUBDIR]` | 列出工作區的檔案與資料夾 |
+| `search [--keyword K] [--category C]` | 查詢索引（keyword 只比對檔名，category 比對所在資料夾） |
+| `undo [--run RUN_ID]` | 還原指定的 run；不帶參數時還原最近一個 |
+| `index rebuild` | 依實際檔案重建 index.json |
+| `log [--limit N]` | 列出最近的 action log，預設 20 筆 |
+
+全域選項 `--workspace PATH` 可以覆寫 `FILE_INDEXER_WORKSPACE`。結束代碼：成功 0；操作失敗，或 run 的狀態不是 `completed`，為 1；參數錯誤 2。
+
+## 4. 環境變數
+
+用 `podman run -e 變數=值` 設定。數值型的變數必須是大於 0 的整數。
+
+| 變數 | 預設值 | 說明 |
+|---|---|---|
+| `FILE_INDEXER_WORKSPACE` | `/workspace` | 工作區根目錄（容器內路徑） |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama 位址 |
+| `OLLAMA_MODEL` | `qwen3:8b` | 模型名稱 |
+| `OLLAMA_NUM_CTX` | `8192` | context 長度。再調高可能超出 VRAM |
+| `AGENT_MAX_STEPS` | `30` | 一次 run 的工具呼叫輪數上限 |
+| `AGENT_UNDO_LIMIT` | `3` | agent 每個 run 可以自行還原的次數 |
+| `PARSE_MAX_CHARS` | `500` | parse_content 回傳的字元上限 |
+| `SCAN_MAX_FILES` | `50` | scan_files 回傳的檔案數與資料夾數上限，兩者各自計算 |
+
+固定的 LLM 參數（temperature 0、seed 42、num_predict 1024、關閉 thinking）寫在 `src/file_indexer/config.py`，不開放用環境變數覆寫。
+
+## 5. 預期輸出
+
+以下是 2026-11-19 在全新 clone 上執行的實際輸出（demo 工作區剛重置）：
+
+```
+$ podman run --rm --network=host -v "$PWD/demo_workspace:/workspace" file-indexer check
+[OK] 工作區　可讀寫：/workspace
+[OK] Ollama　可連線：http://localhost:11434
+[OK] 模型　　qwen3:8b 存在
+
+$ podman run --rm --network=host -v "$PWD/demo_workspace:/workspace" file-indexer run "把課程講義和論文分開整理"
+開始整理：把課程講義和論文分開整理（模型 qwen3:8b，步數上限 30）
+
+── Agent 回覆 ──
+已將以下文件移動到新目錄：
+
+- `week03_react.pdf` → `Lectures/week03_react.pdf`（課程講義）
+- `week05_tools.pdf` → `Lectures/week05_tools.pdf`（課程講義）
+- `doc1.txt` → `Papers/doc1.txt`（論文）
+- `paper_reflection.txt` → `Papers/paper_reflection.txt`（論文）
+- `rag_survey.pdf` → `Papers/rag_survey.pdf`（論文）
+- `scan_0412.pdf` → `Papers/scan_0412.pdf`（論文）
+
+跳過的文件：
+
+- `Papers/summary.txt` → 已在 `Papers` 目錄中，無需移動
+- `summary.txt` → 已存在 `Papers/summary.txt`，無法覆蓋
+
+所有文件已按類別整理完成。
+
+run_id：20261119-142434-f106
+狀態：completed
+本次 run 的搬移筆數：6
+trace 檔：workspace/.file_indexer/runs/20261119-142434-f106.jsonl
+還原指令：undo --run 20261119-142434-f106
+
+$ podman run --rm -v "$PWD/demo_workspace:/workspace" file-indexer undo
+run：20261119-142434-f106
+已還原的 seq：[7, 6, 5, 4, 3, 2, 1]
+還原完成。
+
+$ podman run --rm --entrypoint python file-indexer -m pytest -q
+123 passed, 2 skipped
+```
+
+（之後補了 6 個測試，現在是 129 passed, 2 skipped。）
+
+- 這次 run 沒有呼叫 parse_content。`scan_0412.pdf` 其實是損壞的檔案，agent 沒有先解析就依檔名放進 Papers，違反 prompt 的規則 3；`doc1.txt` 也是猜中的。依內文分類目前不會發生。
+- 「── Agent 回覆 ──」是模型寫的摘要，內容與用詞每次可能不同。底下的 run_id、狀態、搬移筆數、trace 檔、還原指令，是由程式算出來的。
+- **run_id 的時間是 UTC，比台灣時間晚 8 小時。** 所有時間戳記（`ts`、`updated_at`、`indexed_at`）也都是 UTC。
+- pytest 以 root 執行時，有 2 個檔案權限測試會 skip（root 不受檔案權限限制）。以非 root 執行時全部通過：`podman run --rm --user 65534:65534 -e HOME=/tmp --entrypoint python file-indexer -m pytest -q -p no:cacheprovider`。
+
+## 6. 系統架構
+
+```
+cli.py（check · run · scan · search · undo · index · log）
+  ├─ scan / search / undo / index / log ──────────────┐  不經過 LLM
+  └─ run → agent/（LangChain：runner · tools · llm · prompts · trace）
+              ├─ HTTP → Ollama（host，qwen3:8b）
+              └─ tool call ↓
+                     core/（純 Python：ops · store · workspace · result）
+                     檔案變更的唯一入口：路徑 sandbox、寫 index、寫 log
+                            ↓
+                     /workspace（host 資料夾掛載）
+                     .file_indexer/：index.json · action_log.jsonl · runs/
+```
+
+- LLM 可以呼叫 6 個工具：`scan_files`、`parse_content`、`search_index`、`create_folder`、`move_file`、`undo_last_action`。工具說明與參數見 `src/file_indexer/agent/tools.py` 的 `TOOL_SPECS`，錯誤代碼見 `src/file_indexer/core/result.py`。
+- `core/` 只用標準函式庫與 pypdf，不 import LangChain，由 `tests/test_dependency_rule.py` 檢查。
+- LLM 只看得到相對於工作區的路徑。搬移的順序固定為「搬移 → 更新 index → 寫入 log」，任何一步失敗都會回復原狀。
+- 每次 run 的完整過程（每一次 LLM 決策與工具結果）都會寫進 `.file_indexer/runs/<run_id>.jsonl`。
+
+## 7. 除錯建議
+
+| 症狀 | 可能原因 | 處理 |
+|---|---|---|
+| check 回報連不上 Ollama | Ollama 沒在執行，或少了 `--network=host` | `systemctl status ollama`；確認執行指令有 `--network=host` |
+| 模型不存在 | 還沒下載 | `ollama pull qwen3:8b` |
+| 出現 `"/" is not a shared mount` 警告 | WSL 的 mount propagation | `sudo mount --make-rshared /`；要永久生效，在 `/etc/wsl.conf` 的 `[boot]` 段落加入 `command = mount --make-rshared /` |
+| 工作區出現 Permission denied | SELinux，或資料夾擁有者不符 | volume 加 `:Z`；確認資料夾屬於自己 |
+| 第一次 run 很慢 | 模型正在載入 VRAM | 等待即可，之後的呼叫會變快 |
+| run 以 `max_steps` 結束 | 檔案太多，或模型重複呼叫 | 減少檔案，或調高 `AGENT_MAX_STEPS`（`--max-steps`）；已完成的搬移可以用 `undo` 還原 |
+| run 回報「無法建立 trace 檔，run 未開始」 | 工作區或 `.file_indexer/` 不可寫 | 執行 `check`，確認資料夾權限 |
+| search 找不到剛放進來的檔案 | index 還沒同步 | `index rebuild`（每次 run 開始時也會自動重建） |
+| undo 回報 `UNDO_CONFLICT` | run 之後手動動過檔案 | 依訊息把檔案放回原位，或手動處理剩下的項目 |
+
+## 8. 已知限制
+
+- 一次 run 適合處理約 10 個檔案，上限來自 8192 token 的 context。
+- 同名衝突只回報，不會自動改名。
+- 只解析 `.txt`、`.md` 與有文字層的 `.pdf`，不做 OCR。
+- 不支援同時執行兩個 run，狀態檔沒有鎖定機制。run 進行中也不要手動在工作區放檔案：搬移前的同名檢查與實際搬移之間有極短的空檔。
+- 分類的正確率沒有量測。模型不一定會先讀內容再分類；同一個指令重跑，也不保證得到相同的決策。
+
+## 9. 專案結構
+
+```
+file_indexer/
+├── README.md · guide.md · Containerfile · requirements.txt
+├── src/file_indexer/
+│   ├── __main__.py · cli.py · config.py
+│   ├── core/    result.py · workspace.py · store.py · ops.py
+│   └── agent/   llm.py · prompts.py · tools.py · trace.py · runner.py
+├── tests/                          pytest（不需要 Ollama）
+├── examples/workspace_template/    demo 樣板（10 個檔案，內容自行撰寫）
+└── scripts/reset_demo.sh
+```
