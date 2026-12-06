@@ -251,4 +251,4 @@ python3 -I eval/aggregate.py --runs results/planning --json results/planning/sum
 
 - 任務結束前檢查的 off／on 對照用 `./scripts/run_eval.sh`（結果在 `results/final_check/`），加總用 `python3 -I eval/aggregate.py --legacy results/final_check --condition off`（`on` 同理）。
 - 評估程式只用標準函式庫，在主機上執行；它們的測試：`python3 -I -m unittest discover -s eval -t . -p 'test_*.py'`。
-- 12 個案例 × 4 次約需 10～50 分鐘，視實驗組而定（planning 加 thinking 最久）。
+- 耗時參考（8 GB 顯示卡、`qwen3:8b`）：每個 run 平均約 12 秒（原流程）到 58 秒（planning 加 thinking），12 個案例 × 4 次合計約 10～47 分鐘，不含每個 run 前後準備工作區與 undo 的時間。
