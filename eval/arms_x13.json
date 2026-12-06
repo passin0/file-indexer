@@ -1,0 +1,13 @@
+{
+  "note": "換模型與 context 長度的實驗組。所有 arm 的 AGENT_FINAL_CHECK=off。C9 = 4096（gpu_check.sh：qwen3.5:9b 在 8192、6144 為 12%/88% CPU/GPU，4096 為 100% GPU）。A7 為補測：A4 的壓力案例受 4096 限制。",
+  "final_check": "off",
+  "arms": [
+    {"id": "A0", "model": "qwen3:8b",      "num_ctx": 8192,  "purpose": "基準", "control": null},
+    {"id": "A1", "model": "qwen3.5:4b",    "num_ctx": 8192,  "purpose": "換模型：千問新一代、較小", "control": "A0"},
+    {"id": "A3", "model": "llama3.1:8b",   "num_ctx": 8192,  "purpose": "換模型：不同廠商",         "control": "A0"},
+    {"id": "A4", "model": "qwen3.5:9b",    "num_ctx": 4096,  "purpose": "換模型：千問新一代、同規模", "control": "A5"},
+    {"id": "A5", "model": "qwen3:8b",      "num_ctx": 4096,  "purpose": "A4 的對照組",           "control": null},
+    {"id": "A6", "model": "qwen3:8b",      "num_ctx": 16384, "purpose": "較長的 context",          "control": "A0"},
+    {"id": "A7", "model": "qwen3.5:9b",    "num_ctx": 8192,  "purpose": "換模型：千問新一代、同規模、同 context（12% CPU 卸載）", "control": "A0"}
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "note": "planning 的實驗組。AGENT_FINAL_CHECK=off、AGENT_LOOP_GUARD=off。P0（off）等於 arms_x13.json 的 A0，只用 E01 跑一次確認行為相同；正式跑 P1。P2 為追加實驗：PLANNING_CONTEXT=continue，對照 P1。P3 為追加實驗：只在規劃階段開 thinking，對照 P1。",
+  "final_check": "off",
+  "arms": [
+    {
+      "id": "P0",
+      "model": "qwen3:8b",
+      "num_ctx": 8192,
+      "loop_guard": "off",
+      "planning": "off",
+      "purpose": "off 等於 arms_x13 的 A0",
+      "control": null,
+      "planning_context": "plan_only",
+      "planning_reasoning": "off"
+    },
+    {
+      "id": "P1",
+      "model": "qwen3:8b",
+      "num_ctx": 8192,
+      "loop_guard": "off",
+      "planning": "on",
+      "purpose": "planning：先規劃再執行",
+      "control": "P0",
+      "planning_context": "plan_only",
+      "planning_reasoning": "off"
+    },
+    {
+      "id": "P2",
+      "model": "qwen3:8b",
+      "num_ctx": 8192,
+      "loop_guard": "off",
+      "planning": "on",
+      "planning_context": "continue",
+      "purpose": "執行階段接續規劃階段的對話",
+      "control": "P1",
+      "planning_reasoning": "off"
+    },
+    {
+      "id": "P3",
+      "model": "qwen3:8b",
+      "num_ctx": 8192,
+      "loop_guard": "off",
+      "planning": "on",
+      "planning_context": "plan_only",
+      "planning_reasoning": "on",
+      "purpose": "只在規劃階段開 thinking",
+      "control": "P1"
+    }
+  ]
+}

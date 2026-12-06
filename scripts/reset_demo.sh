@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 把 examples/workspace_template/ 複製成 ./demo_workspace，可重複執行。
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

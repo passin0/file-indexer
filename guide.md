@@ -203,7 +203,14 @@ $ file-indexer search --category Papers
 | `OLLAMA_MODEL` | `qwen3:8b` | 模型名稱 |
 | `OLLAMA_NUM_CTX` | `8192` | context 長度。調高可能超出 VRAM |
 | `AGENT_MAX_STEPS` | `30` | 一次 run 的工具呼叫輪數上限 |
-| `AGENT_UNDO_LIMIT` | `3` | agent 在一次 run 中可以自行還原的次數 |
+| `AGENT_UNDO_LIMIT` | `3` | agent 在一次 run 中可以自行還原的次數（主階段與檢查階段共用） |
+| `AGENT_FINAL_CHECK` | `off` | `on` 或 `off`（不分大小寫，其他值會報錯）。`on` 時主階段以 completed 結束後多一個檢查階段，trace 多一個 `final_check` 事件，`run` 結束時多印「任務結束前檢查」段落 |
+| `FINAL_CHECK_MAX_STEPS` | `10` | 檢查階段的工具呼叫輪數上限 |
+| `AGENT_LOOP_GUARD` | `off` | `on` 或 `off`（不分大小寫，其他值會報錯）。`on` 時同一個 run 內與先前失敗呼叫相同（工具與參數完全相同）的呼叫不執行，回 `REPEATED_CALL`；變更操作成功後重置。trace 的 tool_call 多一個 `blocked` 欄位，run_end 多一個 `blocked_calls` |
+| `AGENT_PLANNING` | `off` | `on` 或 `off`（不分大小寫，其他值會報錯）。`on` 時先用唯讀工具（掃描、讀內容、搜尋）產生 JSON 計畫，再交給原本的 agent 執行；計畫無效時退回原流程。trace 多一個 `plan` 事件，規劃階段的 llm_call、tool_call 多一個 `phase` 欄位（值為 `plan`；執行階段不寫出） |
+| `PLANNING_MAX_STEPS` | `25` | 規劃階段的工具呼叫輪數上限，超過時退回原流程 |
+| `PLANNING_CONTEXT` | `plan_only` | `plan_only` 或 `continue`（不分大小寫，其他值會報錯）。`continue` 時執行階段接續規劃階段的對話 |
+| `PLANNING_REASONING` | `off` | `on` 或 `off`（不分大小寫，其他值會報錯）。`on` 時只在規劃階段開啟 thinking（num_predict 4096），耗時明顯增加 |
 | `PARSE_MAX_CHARS` | `500` | 讀取檔案內容時回傳的字元上限 |
 | `SCAN_MAX_FILES` | `50` | 掃描時檔案與資料夾各自的回傳上限 |
 

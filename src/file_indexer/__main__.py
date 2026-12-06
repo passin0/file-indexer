@@ -1,3 +1,5 @@
+"""python -m file_indexer 的進入點。"""
+
 import sys
 
 from file_indexer.cli import main

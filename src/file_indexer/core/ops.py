@@ -10,6 +10,7 @@ import functools
 import logging
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -34,6 +35,7 @@ logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 
 def _os_error(exc: OSError, what: str) -> OpError:
+    """把 OSError 轉成對應錯誤代碼的 OpError。"""
     if isinstance(exc, PermissionError):
         return OpError(ErrorCode.PERMISSION_DENIED, f"作業系統拒絕存取：{what}")
     if isinstance(exc, FileNotFoundError):
@@ -42,6 +44,8 @@ def _os_error(exc: OSError, what: str) -> OpError:
 
 
 def _tool_boundary(func: Callable[..., ToolResult]) -> Callable[..., ToolResult]:
+    """攔截所有例外並轉成 ToolResult；錯誤訊息中的絕對路徑一律改寫成相對路徑。"""
+
     @functools.wraps(func)
     def wrapper(self: "Ops", *args: Any, **kwargs: Any) -> ToolResult:
         try:
@@ -62,17 +66,38 @@ def _tool_boundary(func: Callable[..., ToolResult]) -> Callable[..., ToolResult]
     return wrapper
 
 
+# ToolNode 會同時執行同一則訊息裡的多個工具呼叫。
+# 變更操作都要「讀 log／index → 改 → 寫回」，必須一次只做一個，否則 seq 重複、index 漏寫。
+# 只保護同一個行程；兩個 run 同時執行仍不支援。
+_MUTATION_LOCK = threading.Lock()
+
+
+def _serialized(func: Callable[..., ToolResult]) -> Callable[..., ToolResult]:
+    """讓變更操作一次只執行一個。放在 _tool_boundary 內側，鎖一定會釋放。"""
+
+    @functools.wraps(func)
+    def wrapper(self: "Ops", *args: Any, **kwargs: Any) -> ToolResult:
+        with _MUTATION_LOCK:
+            return func(self, *args, **kwargs)
+
+    return wrapper
+
+
 def _require_str(name: str, value: object) -> str:
+    """確認參數是字串。"""
     if not isinstance(value, str):
         raise OpError(ErrorCode.INVALID_ARGUMENT, f"參數 {name} 必須是字串")
     return value
 
 
 def _squash(text: str) -> str:
+    """把連續空白壓成一個空格並去掉頭尾空白。"""
     return _WS.sub(" ", text).strip()
 
 
 class Ops:
+    """綁定一個工作區的檔案操作集合。"""
+
     def __init__(
         self,
         workspace: Workspace,
@@ -87,8 +112,11 @@ class Ops:
         self.scan_max_files = scan_max_files
         self.undo_limit = undo_limit
 
+    # ============================================================ 唯讀操作
+
     @_tool_boundary
     def scan_files(self, subdir: str = "") -> ToolResult:
+        """遞迴列出檔案與資料夾，略過隱藏項目與 symlink，檔案與資料夾各有上限。"""
         base = self.ws.resolve(subdir)
         if not base.exists():
             raise OpError(ErrorCode.NOT_FOUND, f"資料夾不存在：{subdir}。可先呼叫 scan_files() 查看根目錄")
@@ -121,6 +149,7 @@ class Ops:
 
     @_tool_boundary
     def parse_content(self, path: str) -> ToolResult:
+        """讀取 .txt / .md / .pdf 的前段文字，連續空白壓成一個空格，最多回傳 parse_max_chars 字元。"""
         target = self.ws.resolve(path)
         rel = self.ws.to_rel(target)
         if not target.exists():
@@ -157,6 +186,7 @@ class Ops:
 
     @staticmethod
     def _extract_text(path: Path, limit: int) -> str:
+        """以 UTF-8 讀取文字檔前段；多讀一些以判斷是否截斷。"""
         chunk_size = max(65536, limit * 8)
         with path.open("rb") as fh:
             raw = fh.read(chunk_size)
@@ -164,6 +194,7 @@ class Ops:
 
     @staticmethod
     def _extract_pdf(path: Path, limit: int) -> str:
+        """用 pypdf 逐頁擷取文字，累積超過上限即停止。"""
         from pypdf import PdfReader
 
         try:
@@ -184,6 +215,7 @@ class Ops:
 
     @_tool_boundary
     def search_index(self, keyword: str = "", category: str = "") -> ToolResult:
+        """依檔名（basename）與分類資料夾查詢 index，兩者都給時取交集。"""
         kw = _require_str("keyword", keyword).strip().lower()
         cat = _require_str("category", category).strip().strip("/")
         files = self.store.load_index()["files"]
@@ -206,9 +238,12 @@ class Ops:
             }
         )
 
+    # ============================================================ 變更操作
+
     @_tool_boundary
+    @_serialized
     def create_folder(self, path: str, run_id: str, actor: str) -> ToolResult:
-        """log 失敗時移除這次建立的資料夾。"""
+        """建立分類資料夾（可多層），成功後寫一筆 mkdir log；log 失敗時移除這次建立的資料夾。"""
         target = self.ws.resolve(path)
         rel = self.ws.to_rel(target)
         if rel == "":
@@ -248,7 +283,9 @@ class Ops:
         return success({"path": rel, "created": created, "already_existed": False})
 
     @_tool_boundary
+    @_serialized
     def move_file(self, src: str, dst_dir: str, run_id: str, actor: str) -> ToolResult:
+        """把一個檔案搬到既有的資料夾，檔名不變；任一步失敗都回到呼叫前的狀態。"""
         src_path = self.ws.resolve(src)
         dst_path = self.ws.resolve(dst_dir)
         src_rel = self.ws.to_rel(src_path)
@@ -284,8 +321,12 @@ class Ops:
         seq = self._commit_move(index, src_path, target, src_rel, dst_rel, log_entry)
         return success({"src": src_rel, "dst": dst_rel, "seq": seq})
 
+    # ============================================================ undo
+
     @_tool_boundary
+    @_serialized
     def undo_last_action(self, run_id: str, actor: str = "agent") -> ToolResult:
+        """還原本次 run 最近一筆尚未還原的動作；受 run 範圍、LIFO 與次數上限限制。"""
         used = self.store.count_undos(run_id, actor)
         if used >= self.undo_limit:
             raise OpError(
@@ -298,7 +339,9 @@ class Ops:
         return success(self._undo_entry(pending[-1], actor))
 
     @_tool_boundary
+    @_serialized
     def undo_run(self, run_id: str | None = None, actor: str = "human") -> ToolResult:
+        """依 seq 由大到小還原某個 run 的所有未還原動作；遇到第一個失敗就停止。"""
         if run_id is None:
             all_pending = self.store.pending_ops()
             if not all_pending:
@@ -325,6 +368,7 @@ class Ops:
         return success({"run_id": run_id, "undone": undone, "failed": None, "remaining": []})
 
     def _undo_entry(self, entry: dict[str, Any], actor: str) -> dict[str, Any]:
+        """還原單筆 mkdir 或 move；失敗時拋 OpError 且不留下變更。"""
         log = self.store.read_log()
         if entry.get("op") not in ("mkdir", "move"):
             raise OpError(ErrorCode.INVALID_ARGUMENT, f"seq {entry.get('seq')} 不是可還原的動作")
@@ -338,6 +382,7 @@ class Ops:
         return {"undone_seq": entry["seq"], "op": entry["op"], "restored": restored}
 
     def _undo_move(self, entry: dict[str, Any], undo_record: dict[str, Any]) -> list[str]:
+        """把檔案從 dst 搬回 src；現況與 log 不符時回 UNDO_CONFLICT。"""
         src_rel, dst_rel = entry["src"], entry["dst"]
         conflict = OpError(
             ErrorCode.UNDO_CONFLICT,
@@ -359,6 +404,7 @@ class Ops:
         return [src_rel]
 
     def _undo_mkdir(self, entry: dict[str, Any], undo_record: dict[str, Any]) -> list[str]:
+        """由深到淺移除 mkdir 建立的資料夾；不是空的或已被改動時回 UNDO_CONFLICT。"""
         created: list[str] = entry.get("created", [])
         conflict = OpError(
             ErrorCode.UNDO_CONFLICT,
@@ -402,7 +448,10 @@ class Ops:
             raise
         return list(created)
 
+    # ============================================================ 內部工具
+
     def _rename(self, src: Path, dst: Path, what: str) -> None:
+        """搬移檔案，把 OSError 轉成 OpError。"""
         try:
             src.rename(dst)
         except OSError as exc:
@@ -438,6 +487,7 @@ class Ops:
 
     @staticmethod
     def _remove_dirs(made: list[Path]) -> None:
+        """由深到淺移除剛建立的資料夾（盡力而為）。"""
         for p in reversed(made):
             try:
                 p.rmdir()
@@ -446,6 +496,7 @@ class Ops:
 
     @staticmethod
     def _recreate_dirs(removed: list[Path]) -> None:
+        """由淺到深重建剛移除的資料夾（盡力而為）。"""
         for p in reversed(removed):
             try:
                 p.mkdir()

@@ -16,7 +16,7 @@ from file_indexer.core.workspace import Workspace
 
 AGENT_ACTOR = "agent"
 
-
+# 工具名稱 → (英文說明, 正確的參數簽名)；說明寫清楚何時使用與路徑格式。
 # 說明中的 {max_chars} 由 build_tools 依 PARSE_MAX_CHARS 填入
 TOOL_SPECS: dict[str, tuple[str, str]] = {
     "scan_files": (
@@ -54,10 +54,12 @@ TOOL_SPECS: dict[str, tuple[str, str]] = {
 
 
 def _to_json(result: ToolResult) -> str:
+    """把 ToolResult 轉成 JSON 字串（保留中文）。"""
     return result.to_json()
 
 
 def _validation_handler(tool_name: str) -> Callable[[ValidationError], str]:
+    """產生把參數驗證錯誤轉成 INVALID_ARGUMENT 的處理函式，訊息列出正確的參數。"""
     signature = TOOL_SPECS[tool_name][1]
 
     def handle(exc: ValidationError) -> str:
@@ -76,6 +78,7 @@ def _validation_handler(tool_name: str) -> Callable[[ValidationError], str]:
 
 
 def _call(op: Callable[[], ToolResult], workspace: Workspace) -> str:
+    """呼叫 core.ops 並轉成 JSON；任何例外都轉成 IO_ERROR（最後防線），訊息不含絕對路徑。"""
     try:
         return _to_json(op())
     except Exception as exc:  # noqa: BLE001
@@ -84,7 +87,7 @@ def _call(op: Callable[[], ToolResult], workspace: Workspace) -> str:
 
 
 def build_tools(workspace: Workspace, store: Store, run_id: str, cfg: Config | None = None) -> list[BaseTool]:
-    """run_id 與 actor 由 closure 帶入，不是 LLM 的參數。"""
+    """產生 6 個工具；run_id 與 actor 由 closure 帶入，不是 LLM 的參數。"""
     cfg = cfg or Config()
     ops = Ops(
         workspace,
@@ -125,10 +128,12 @@ def build_tools(workspace: Workspace, store: Store, run_id: str, cfg: Config | N
 
 
 def tool_names() -> list[str]:
+    """回傳所有工具名稱。"""
     return list(TOOL_SPECS)
 
 
 def parse_tool_output(text: str) -> dict | None:
+    """把工具輸出解析成 ToolResult dict；不是 ToolResult 格式時回傳 None。"""
     try:
         data = json.loads(text)
     except (TypeError, ValueError):

@@ -1,3 +1,5 @@
+"""Workspace 路徑 sandbox 的測試。"""
+
 from __future__ import annotations
 
 import os
@@ -9,6 +11,7 @@ from tests.conftest import make
 
 
 def code_of(ws, rel):
+    """呼叫 resolve 並回傳錯誤代碼；成功時回傳 None。"""
     try:
         ws.resolve(rel)
     except OpError as exc:
@@ -77,6 +80,9 @@ def test_invalid_type_or_nul(ws, bad):
     assert code_of(ws, bad) == ErrorCode.INVALID_ARGUMENT
 
 
+# ============================================================ redact（錯誤訊息不帶絕對路徑）
+
+
 def test_redact_workspace_paths_become_relative(ws, root):
     msg = f"[Errno 13] Permission denied: '{root}/.file_indexer/index.x.tmp'"
     out = ws.redact(msg)
@@ -93,6 +99,9 @@ def test_redact_root_and_outside_paths(ws, root):
 def test_redact_keeps_relative_paths(ws):
     msg = "目標已有另一個同名檔案：Papers/summary.txt。請先呼叫 create_folder"
     assert ws.redact(msg) == msg
+
+
+# ============================================================ 不修正參數
 
 
 def test_whitespace_is_not_stripped(ws, root):

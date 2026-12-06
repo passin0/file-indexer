@@ -1,3 +1,5 @@
+"""Adapter（agent/tools.py）、trace callback 與 runner 的測試；不需要 Ollama。"""
+
 from __future__ import annotations
 
 import json
@@ -16,11 +18,14 @@ from tests.conftest import RUN, log_lines, make
 
 
 class FakeToolModel(GenericFakeChatModel):
+    """依序回傳預先寫好的訊息；bind_tools 不做事。"""
+
     def bind_tools(self, tools: Any, **kwargs: Any) -> "FakeToolModel":
         return self
 
 
 def ai_call(name: str, args: dict, call_id: str = "c1") -> AIMessage:
+    """產生一則呼叫工具的 AIMessage。"""
     return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}])
 
 
@@ -34,6 +39,7 @@ def tools(ws, store, root):
 
 
 def invoke(tool, args: dict, callbacks=None) -> str:
+    """模擬 ToolNode：以 ToolCall 的形式呼叫工具，回傳 content 字串。"""
     call = {"name": tool.name, "args": args, "id": "x", "type": "tool_call"}
     out = tool.invoke(call, config={"callbacks": callbacks or []})
     return out.content
@@ -43,6 +49,9 @@ def parsed(text: str) -> dict:
     data = json.loads(text)
     assert set(data) == {"ok", "data", "error"}
     return data
+
+
+# ============================================================ adapter
 
 
 def test_six_tools_with_expected_names(tools):
@@ -96,16 +105,16 @@ def test_actions_logged_with_closure_run_id(tools, store):
 @pytest.mark.parametrize(
     "name,args",
     [
-        ("move_file", {"source": "a.txt", "dst_dir": "Docs"}),
-        ("move_file", {"src": "a.txt"}),
-        ("parse_content", {"path": ["a.txt"]}),
+        ("move_file", {"source": "a.txt", "dst_dir": "Docs"}),  # 參數名稱錯誤
+        ("move_file", {"src": "a.txt"}),  # 缺參數
+        ("parse_content", {"path": ["a.txt"]}),  # 型別錯誤
         ("create_folder", {}),
     ],
 )
 def test_validation_error_returns_invalid_argument(tools, name, args):
     data = parsed(invoke(tools[name], args))
     assert data["ok"] is False and data["error"]["code"] == ErrorCode.INVALID_ARGUMENT
-    assert name + "(" in data["error"]["message"]
+    assert name + "(" in data["error"]["message"]  # 列出正確的用法
 
 
 def test_tool_descriptions_english(tools):
@@ -139,6 +148,9 @@ def test_adapter_fallback_message_has_no_abs_path(ws, store, root, monkeypatch):
     assert "notes/a.txt" in data["error"]["message"]
 
 
+# ============================================================ trace callback
+
+
 def read_trace(path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
@@ -147,7 +159,7 @@ def test_trace_records_every_tool_call_including_validation_errors(tools, store)
     tracer = Tracer(store.trace_path(RUN))
     handler = TraceCallbackHandler(tracer, tool_names())
     invoke(tools["scan_files"], {}, [handler])
-    invoke(tools["move_file"], {"source": "a.txt"}, [handler])
+    invoke(tools["move_file"], {"source": "a.txt"}, [handler])  # 驗證失敗
     invoke(tools["parse_content"], {"path": "photos.zip"}, [handler])
     tracer.close()
     events = read_trace(store.trace_path(RUN))
@@ -170,6 +182,9 @@ def test_trace_truncates_long_results(ws, store, root):
     tracer.close()
     event = read_trace(store.trace_path(RUN))[0]
     assert len(event["result"]) < 1100 and "已截斷" in event["result"]
+
+
+# ============================================================ runner（假模型）
 
 
 def cfg_for(root, max_steps=30) -> Config:
@@ -236,6 +251,9 @@ def test_run_error_when_model_fails(root):
 
 def test_recursion_limit_formula():
     assert recursion_limit(30) == 61
+
+
+# ============================================================ R2：T7 說明依設定、T8 trace 建立失敗
 
 
 def test_parse_content_description_follows_parse_max_chars(ws, store):

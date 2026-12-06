@@ -1,3 +1,5 @@
+"""狀態目錄 .file_indexer/、index.json 與 action_log.jsonl 的讀寫。"""
+
 from __future__ import annotations
 
 import json
@@ -17,18 +19,22 @@ MUTATING_OPS = ("mkdir", "move")
 
 
 def utc_now() -> str:
+    """回傳目前的 UTC 時間，ISO 8601 格式並以 Z 結尾。"""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def new_run_id() -> str:
+    """產生 run_id：YYYYMMDD-HHMMSS-<4 碼隨機 hex>，時間取 UTC。"""
     return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
 
 
 def empty_index() -> dict[str, Any]:
+    """回傳沒有任何檔案的 index。"""
     return {"version": INDEX_VERSION, "updated_at": None, "files": {}}
 
 
 def make_entry(workspace: Workspace, path: Path, indexed_at: str | None = None) -> dict[str, Any]:
+    """依實際檔案建立一筆 index 紀錄。"""
     rel = workspace.to_rel(path)
     category = rel.rsplit("/", 1)[0] if "/" in rel else ""
     return {
@@ -40,6 +46,7 @@ def make_entry(workspace: Workspace, path: Path, indexed_at: str | None = None) 
 
 
 def walk_visible(root: Path):
+    """走訪 root 之下的可見項目：略過 . 開頭的名稱與 symlink，回傳 (資料夾清單, 檔案清單)。"""
     folders: list[Path] = []
     files: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
@@ -61,6 +68,8 @@ def walk_visible(root: Path):
 
 
 class Store:
+    """狀態檔的唯一入口。"""
+
     def __init__(self, workspace: Workspace):
         self.workspace = workspace
         self.state_dir = workspace.root / STATE_DIR_NAME
@@ -68,17 +77,24 @@ class Store:
         self.log_path = self.state_dir / "action_log.jsonl"
         self.runs_dir = self.state_dir / "runs"
 
+    # ------------------------------------------------------------ 狀態目錄
+
     def ensure_state_dir(self) -> None:
+        """建立 .file_indexer/ 與 runs/，已存在則略過。"""
         try:
             self.runs_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise OpError(ErrorCode.IO_ERROR, f"無法建立狀態目錄 {STATE_DIR_NAME}/：{describe_exc(exc)}") from exc
 
     def trace_path(self, run_id: str) -> Path:
+        """回傳該 run 的 trace 檔路徑，並確保 runs/ 存在。"""
         self.ensure_state_dir()
         return self.runs_dir / f"{run_id}.jsonl"
 
+    # ------------------------------------------------------------ index
+
     def load_index(self) -> dict[str, Any]:
+        """讀取 index；不存在時回傳空 index，損壞時拋 IO_ERROR。"""
         if not self.index_path.exists():
             return empty_index()
         try:
@@ -93,6 +109,7 @@ class Store:
         return data
 
     def save_index(self, index: dict[str, Any]) -> None:
+        """以暫存檔加 os.replace() 原子寫入 index，並更新 updated_at。"""
         self.ensure_state_dir()
         index["version"] = INDEX_VERSION
         index["updated_at"] = utc_now()
@@ -112,7 +129,7 @@ class Store:
                 os.unlink(tmp_name)
 
     def rebuild_index(self) -> dict[str, Any]:
-        """舊 index 損壞時視為空 index。"""
+        """走訪工作區重建 index，回傳新增、移除的筆數；舊 index 損壞時視為空 index。"""
         recovered = False
         try:
             old = self.load_index()
@@ -135,7 +152,10 @@ class Store:
         self.save_index({"files": new_files})
         return {"added": added, "removed": removed, "total": len(new_files), "recovered": recovered}
 
+    # ------------------------------------------------------------ action log
+
     def read_log(self) -> list[dict[str, Any]]:
+        """回傳 action log 的全部紀錄；損壞的行拋 IO_ERROR。"""
         if not self.log_path.exists():
             return []
         entries = []
@@ -155,6 +175,7 @@ class Store:
         return entries
 
     def append_log(self, entry: dict[str, Any]) -> int:
+        """指派 seq 與 ts 後 append 一行，flush + fsync，回傳 seq。"""
         self.ensure_state_dir()
         log = self.read_log()
         seq = (log[-1]["seq"] + 1) if log else 1
@@ -181,9 +202,11 @@ class Store:
 
     @staticmethod
     def undone_seqs(log: list[dict[str, Any]]) -> set[int]:
+        """回傳已被 undo 紀錄指向的 seq。"""
         return {e["target_seq"] for e in log if e.get("op") == "undo"}
 
     def pending_ops(self, run_id: str | None = None) -> list[dict[str, Any]]:
+        """回傳尚未被還原的 mkdir / move 紀錄，依 seq 排序；可依 run_id 篩選。"""
         log = self.read_log()
         undone = self.undone_seqs(log)
         return [
@@ -195,6 +218,7 @@ class Store:
         ]
 
     def count_undos(self, run_id: str, actor: str) -> int:
+        """回傳某個 run 中由指定 actor 執行的 undo 筆數。"""
         return sum(
             1 for e in self.read_log() if e.get("op") == "undo" and e.get("run_id") == run_id and e.get("actor") == actor
         )

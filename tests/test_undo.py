@@ -1,3 +1,5 @@
+"""Undo 規則的測試。"""
+
 from __future__ import annotations
 
 from file_indexer.core.ops import Ops
@@ -8,6 +10,7 @@ RUN2 = "20261120-150000-bbbb"
 
 
 def setup_files(root, store):
+    """建立 demo 風格的初始檔案並重建 index。"""
     make(root, "week1.pdf", "lecture")
     make(root, "paper.txt", "paper")
     make(root, "Papers/summary.txt", "s")
@@ -15,6 +18,7 @@ def setup_files(root, store):
 
 
 def do_run(ops, run_id=RUN, actor="agent"):
+    """模擬一次 run：建資料夾、搬兩個檔案。"""
     assert ops.create_folder("AI_Agent/Lectures", run_id, actor).ok
     assert ops.move_file("week1.pdf", "AI_Agent/Lectures", run_id, actor).ok
     assert ops.move_file("paper.txt", "Papers", run_id, actor).ok
@@ -187,6 +191,9 @@ def test_partial_failure_stops_at_first(ops, root, store):
     r = ops.undo_run(RUN)
     assert not r.ok
     assert r.data["undone"] == [] and r.data["failed"]["seq"] == 3 and r.data["remaining"] == [2, 1]
+
+
+# ============================================================ 竄改過的 log 也不能讓 undo 離開工作區
 
 
 import pytest

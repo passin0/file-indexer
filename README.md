@@ -95,11 +95,20 @@ podman run --rm --entrypoint python file-indexer -m pytest -q
 | `OLLAMA_MODEL` | `qwen3:8b` | 模型名稱 |
 | `OLLAMA_NUM_CTX` | `8192` | context 長度。再調高可能超出 VRAM |
 | `AGENT_MAX_STEPS` | `30` | 一次 run 的工具呼叫輪數上限 |
-| `AGENT_UNDO_LIMIT` | `3` | agent 每個 run 可以自行還原的次數 |
+| `AGENT_UNDO_LIMIT` | `3` | agent 每個 run 可以自行還原的次數（主階段與檢查階段共用） |
+| `AGENT_FINAL_CHECK` | `off` | `on` 時主階段結束後多一個任務結束前檢查階段：程式列出沒讀過就搬移、摘要與實際搬移不符等問題，讓 agent 補救 |
+| `FINAL_CHECK_MAX_STEPS` | `10` | 檢查階段的工具呼叫輪數上限，不佔 `AGENT_MAX_STEPS` |
+| `AGENT_LOOP_GUARD` | `off` | `on` 時擋下「與先前失敗完全相同」的工具呼叫，回 `REPEATED_CALL` |
+| `AGENT_PLANNING` | `off` | `on` 時先以唯讀工具（掃描、讀內容、搜尋）產生 JSON 計畫，再交給原本的 agent 執行；計畫無效時退回原流程 |
+| `PLANNING_MAX_STEPS` | `25` | 規劃階段的工具呼叫輪數上限（`AGENT_PLANNING=on` 時才有作用），超過時退回原流程 |
+| `PLANNING_CONTEXT` | `plan_only` | `plan_only`：執行階段只收到指令與計畫；`continue`：接續規劃階段的對話 |
+| `PLANNING_REASONING` | `off` | `on` 時只在規劃階段開啟 thinking，num_predict 為 4096，耗時明顯增加 |
 | `PARSE_MAX_CHARS` | `500` | parse_content 回傳的字元上限 |
 | `SCAN_MAX_FILES` | `50` | scan_files 回傳的檔案數與資料夾數上限，兩者各自計算 |
 
 固定的 LLM 參數（temperature 0、seed 42、num_predict 1024、關閉 thinking）寫在 `src/file_indexer/config.py`，不開放用環境變數覆寫。
+
+`on`／`off` 類的變數不分大小寫，其他值會報錯。這些延伸功能預設都是 `off`，開啟後 trace 會多出對應的事件或欄位（`final_check`、`blocked`、`plan`、`phase`）。
 
 ## 5. 預期輸出
 
@@ -146,7 +155,7 @@ $ podman run --rm --entrypoint python file-indexer -m pytest -q
 123 passed, 2 skipped
 ```
 
-（之後補了 6 個測試，現在是 129 passed, 2 skipped。）
+（之後陸續補了測試，現在是 226 passed, 2 skipped；另有 eval 的 68 個測試在主機上執行。）
 
 - 這次 run 沒有呼叫 parse_content。`scan_0412.pdf` 其實是損壞的檔案，agent 沒有先解析就依檔名放進 Papers，違反 prompt 的規則 3；`doc1.txt` 也是猜中的。依內文分類目前不會發生。
 - 「── Agent 回覆 ──」是模型寫的摘要，內容與用詞每次可能不同。底下的 run_id、狀態、搬移筆數、trace 檔、還原指令，是由程式算出來的。
@@ -193,7 +202,7 @@ cli.py（check · run · scan · search · undo · index · log）
 - 同名衝突只回報，不會自動改名。
 - 只解析 `.txt`、`.md` 與有文字層的 `.pdf`，不做 OCR。
 - 不支援同時執行兩個 run，狀態檔沒有鎖定機制。run 進行中也不要手動在工作區放檔案：搬移前的同名檢查與實際搬移之間有極短的空檔。
-- 分類的正確率沒有量測。模型不一定會先讀內容再分類；同一個指令重跑，也不保證得到相同的決策。
+- 模型不一定會先讀內容再分類；同一個指令重跑，也不保證得到相同的決策。量測方式見第 10 節。
 
 ## 9. 專案結構
 
@@ -204,7 +213,42 @@ file_indexer/
 │   ├── __main__.py · cli.py · config.py
 │   ├── core/    result.py · workspace.py · store.py · ops.py
 │   └── agent/   llm.py · prompts.py · tools.py · trace.py · runner.py
+│                planning.py · final_check.py · loop_guard.py
 ├── tests/                          pytest（不需要 Ollama）
+├── eval/                           評估：案例、評分、加總、工作區產生器、eval/tests/
 ├── examples/workspace_template/    demo 樣板（10 個檔案，內容自行撰寫）
-└── scripts/reset_demo.sh
+└── scripts/                        reset_demo.sh · run_eval.sh · run_eval_arms.sh · gpu_check.sh
 ```
+
+## 10. 重現評估
+
+評估用 12 個案例（E01～E12）× 每組設定 4 次，所有指標都由程式從 trace、action log 和最後的目錄樹計算，不做人工判讀。需要本機的 Ollama 與 GPU；結果寫到 `results/`（已列在 `.gitignore`），不放在 repo 內。
+
+| 檔案 | 內容 |
+|---|---|
+| `eval/cases.json` | 12 個案例的指令、使用的工作區、每個檔案事先登記的預期結果 |
+| `eval/make_sets.py` | 產生 `mixed` 工作區（E06～E10）：各種副檔名、損壞的 PDF、隱藏檔、symlink、同名衝突、prompt injection |
+| `eval/make_eval_sets.py` | 產生 `eval20` 工作區（E11、E12）：20 個標註過的檔案 |
+| `eval/arms_x13.json`、`arms_x4.json`、`arms_x5.json` | 實驗組：換模型與 context、loop guard、planning |
+| `eval/score.py` | 評一個 run（M1～M5、讀過比例等） |
+| `eval/aggregate.py` | 依實驗組加總；有 plan 事件時另外輸出 planning 的指標 |
+
+E01～E05 用 `examples/workspace_template/`。腳本會在每個 run 之前自動把對應的工作區複製到 `./demo_workspace`，run 結束後評分、undo，並確認工作區已還原。
+
+```bash
+# 1. 建立 image
+podman build -t file-indexer .
+
+# 2.（選用）先確認模型在指定的 context 長度下全部放進 GPU
+./scripts/gpu_check.sh "qwen3:8b 8192"
+
+# 3. 執行：例如 planning 的實驗組 P1，每個案例 4 次；--dry-run 只印步驟
+ARMS_JSON=eval/arms_x5.json ./scripts/run_eval_arms.sh --arms P1 --reps 4 --runs-dir results/planning
+
+# 4. 加總
+python3 -I eval/aggregate.py --runs results/planning --json results/planning/summary.json
+```
+
+- 任務結束前檢查的 off／on 對照用 `./scripts/run_eval.sh`（結果在 `results/final_check/`），加總用 `python3 -I eval/aggregate.py --legacy results/final_check --condition off`（`on` 同理）。
+- 評估程式只用標準函式庫，在主機上執行；它們的測試：`python3 -I -m unittest discover -s eval -t . -p 'test_*.py'`。
+- 12 個案例 × 4 次約需 10～50 分鐘，視實驗組而定（planning 加 thinking 最久）。

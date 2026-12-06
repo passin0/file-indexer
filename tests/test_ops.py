@@ -1,3 +1,5 @@
+"""core.ops 唯讀操作、create_folder 與 move_file 的測試。"""
+
 from __future__ import annotations
 
 import os
@@ -8,6 +10,8 @@ import pytest
 from file_indexer.core.ops import Ops
 from file_indexer.core.result import ErrorCode, OpError
 from tests.conftest import FIXTURES, RUN, index_files, log_lines, make, snapshot
+
+# ============================================================ scan_files
 
 
 def test_scan_sorted_and_skips_hidden(ops, root):
@@ -71,6 +75,9 @@ def test_scan_errors(ops, root, arg, code):
     make(root, "a.txt")
     r = ops.scan_files(arg)
     assert not r.ok and r.error_code == code
+
+
+# ============================================================ parse_content
 
 
 def test_parse_txt_and_md(ops, root):
@@ -137,6 +144,9 @@ def test_parse_errors(ops, root, arg, code):
     assert ops.parse_content(arg).error_code == code
 
 
+# ============================================================ search_index
+
+
 @pytest.fixture
 def indexed(ops, store, root):
     for rel in ["paper_reflection.txt", "Papers/summary.txt", "AI_Agent/Lectures/week1.pdf", "AI_Agent2/x.txt", "AI_Agent/paper_a.pdf"]:
@@ -171,6 +181,9 @@ def test_search_invalid_and_corrupt(indexed, store):
     assert indexed.search_index(keyword=3).error_code == ErrorCode.INVALID_ARGUMENT
     store.index_path.write_text("broken", encoding="utf-8")
     assert indexed.search_index().error_code == ErrorCode.IO_ERROR
+
+
+# ============================================================ create_folder
 
 
 def test_create_folder_multilevel(ops, root, store):
@@ -215,6 +228,9 @@ def test_create_folder_log_failure_removes_dirs(ops, root, store, monkeypatch):
     r = ops.create_folder("A/B", RUN, "agent")
     assert r.error_code == ErrorCode.IO_ERROR
     assert not (root / "A").exists()
+
+
+# ============================================================ move_file
 
 
 @pytest.fixture
@@ -329,6 +345,9 @@ def test_ops_never_raise_on_unexpected(ops, monkeypatch):
     monkeypatch.setattr(ops.store, "load_index", boom)
     r = ops.search_index()
     assert not r.ok and r.error_code == ErrorCode.IO_ERROR
+
+
+# ============================================================ 錯誤訊息不帶絕對路徑
 
 
 def _assert_no_abs_path(r, root):

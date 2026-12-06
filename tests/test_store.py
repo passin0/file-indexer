@@ -1,3 +1,5 @@
+"""Store（index 與 action log）的測試。"""
+
 from __future__ import annotations
 
 import re

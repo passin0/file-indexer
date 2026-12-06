@@ -1,0 +1,12 @@
+{
+  "note": "loop guard 的實驗組。AGENT_FINAL_CHECK=off。L0／L2／L4（off）等於 arms_x13.json 的 A0／A3／A1，只用 E01 各跑一次確認行為相同；正式只跑 L1／L3／L5（on）。",
+  "final_check": "off",
+  "arms": [
+    {"id": "L0", "model": "qwen3:8b",    "num_ctx": 8192, "loop_guard": "off", "purpose": "off 等於 arms_x13 的 A0", "control": null},
+    {"id": "L1", "model": "qwen3:8b",    "num_ctx": 8192, "loop_guard": "on",  "purpose": "loop guard：基準模型", "control": "L0"},
+    {"id": "L2", "model": "llama3.1:8b", "num_ctx": 8192, "loop_guard": "off", "purpose": "off 等於 arms_x13 的 A3", "control": null},
+    {"id": "L3", "model": "llama3.1:8b", "num_ctx": 8192, "loop_guard": "on",  "purpose": "loop guard：迴圈最嚴重的模型", "control": "L2"},
+    {"id": "L4", "model": "qwen3.5:4b",  "num_ctx": 8192, "loop_guard": "off", "purpose": "off 等於 arms_x13 的 A1", "control": null},
+    {"id": "L5", "model": "qwen3.5:4b",  "num_ctx": 8192, "loop_guard": "on",  "purpose": "loop guard：失敗後重試最多的千問", "control": "L4"}
+  ]
+}

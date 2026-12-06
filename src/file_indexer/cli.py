@@ -1,3 +1,5 @@
+"""子指令解析與輸出。scan / search / undo / index / log 直接呼叫 core，只有 run 會呼叫 LLM。"""
+
 from __future__ import annotations
 
 import argparse
@@ -16,6 +18,7 @@ EXIT_USAGE = 2
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """建立 argparse 解析器，包含所有子指令。"""
     parser = argparse.ArgumentParser(
         prog="file-indexer",
         description="File Indexer：用一句自然語言整理工作區，所有搬移都可還原。",
@@ -52,10 +55,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _print_error(code: str, message: str) -> None:
+    """以統一格式印出錯誤代碼與訊息。"""
     print(f"錯誤 [{code}]：{message}", file=sys.stderr)
 
 
+# ---------------------------------------------------------------- check
+
+
 def _check_workspace(root: Path) -> tuple[bool, str]:
+    """確認工作區存在、可讀、可寫。"""
     if not root.exists():
         return False, f"工作區不存在：{root}（確認 volume 掛載或 --workspace）"
     if not root.is_dir():
@@ -73,6 +81,7 @@ def _check_workspace(root: Path) -> tuple[bool, str]:
 
 
 def fetch_ollama_models(base_url: str, timeout: float = 5.0) -> list[str]:
+    """呼叫 Ollama 的 /api/tags，回傳已下載的模型名稱；連不上時拋 OSError。"""
     url = base_url.rstrip("/") + "/api/tags"
     with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 - 固定的 http 位址
         payload = json.loads(resp.read().decode("utf-8"))
@@ -80,12 +89,13 @@ def fetch_ollama_models(base_url: str, timeout: float = 5.0) -> list[str]:
 
 
 def _model_present(model: str, names: list[str]) -> bool:
-    """未寫 tag 時視為 :latest。"""
+    """判斷模型是否在清單中；未寫 tag 時視為 :latest。"""
     want = model if ":" in model else f"{model}:latest"
     return want in names
 
 
 def cmd_check(cfg: Config) -> int:
+    """逐項檢查執行環境並印出結果。"""
     all_ok = True
 
     ok, msg = _check_workspace(Path(cfg.workspace))
@@ -114,7 +124,11 @@ def cmd_check(cfg: Config) -> int:
     return EXIT_OK if all_ok else EXIT_FAIL
 
 
+# ---------------------------------------------------------------- core 子指令
+
+
 def open_core(cfg: Config):
+    """建立 Workspace、Store、Ops；工作區不存在時回傳 None 並印出錯誤。"""
     from file_indexer.core.ops import Ops
     from file_indexer.core.store import Store
     from file_indexer.core.workspace import Workspace
@@ -136,11 +150,13 @@ def open_core(cfg: Config):
 
 
 def _report_failure(result) -> int:
+    """印出失敗的 ToolResult，回傳結束代碼 1。"""
     _print_error(result.error["code"], result.error["message"])
     return EXIT_FAIL
 
 
 def cmd_scan(cfg: Config, subdir: str) -> int:
+    """列出工作區的檔案與資料夾。"""
     core = open_core(cfg)
     if core is None:
         return EXIT_FAIL
@@ -161,6 +177,7 @@ def cmd_scan(cfg: Config, subdir: str) -> int:
 
 
 def cmd_search(cfg: Config, keyword: str, category: str) -> int:
+    """查詢索引並印出結果。"""
     core = open_core(cfg)
     if core is None:
         return EXIT_FAIL
@@ -177,6 +194,7 @@ def cmd_search(cfg: Config, keyword: str, category: str) -> int:
 
 
 def cmd_undo(cfg: Config, run_id: str | None) -> int:
+    """還原指定的 run（或最近一個），印出已還原、失敗、尚未處理的 seq。"""
     core = open_core(cfg)
     if core is None:
         return EXIT_FAIL
@@ -196,6 +214,7 @@ def cmd_undo(cfg: Config, run_id: str | None) -> int:
 
 
 def cmd_index_rebuild(cfg: Config) -> int:
+    """依實際檔案重建 index.json。"""
     from file_indexer.core.result import OpError
 
     core = open_core(cfg)
@@ -213,6 +232,7 @@ def cmd_index_rebuild(cfg: Config) -> int:
 
 
 def _describe_log(entry: dict) -> str:
+    """把一筆 action log 轉成一行可讀文字。"""
     op = entry.get("op")
     if op == "mkdir":
         return "建立資料夾 " + "、".join(entry.get("created", []))
@@ -224,6 +244,7 @@ def _describe_log(entry: dict) -> str:
 
 
 def cmd_log(cfg: Config, limit: int) -> int:
+    """列出最近的 action log。"""
     from file_indexer.core.result import OpError
 
     if limit <= 0:
@@ -248,7 +269,29 @@ def cmd_log(cfg: Config, limit: int) -> int:
     return EXIT_OK
 
 
+def format_final_check(outcome) -> list[str]:
+    """任務結束前檢查的輸出：全部由程式計算，不經 LLM。"""
+    if outcome.check_note:
+        return ["── 任務結束前檢查 ──", outcome.check_note]
+    summary = outcome.check_summary
+    if not summary:
+        return []
+    rb = summary["index_rebuild"]
+    if rb["added"] == 0 and rb["removed"] == 0 and not rb["recovered"]:
+        index_line = "index 與檔案系統：一致"
+    else:
+        index_line = f"index 與檔案系統：發現不一致，新增 {rb['added']} 筆、移除 {rb['removed']} 筆，已重建"
+    lines = ["── 任務結束前檢查 ──", index_line]
+    if "check_moves" in summary:
+        lines.append(
+            f"主階段搬移 {summary['main_moves']} 筆，檢查階段搬移 {summary['check_moves']} 筆，"
+            f"檢查階段還原 {summary['check_undone']} 筆"
+        )
+    return lines
+
+
 def cmd_run(cfg: Config, goal: str) -> int:
+    """執行一次 agent 整理，由 runner（不是 LLM）印出結果摘要。"""
     if open_core(cfg) is None:
         return EXIT_FAIL
     if not goal.strip():
@@ -268,6 +311,10 @@ def cmd_run(cfg: Config, goal: str) -> int:
         print("── Agent 回覆 ──")
         print(outcome.final_answer.strip())
         print()
+    check_lines = format_final_check(outcome)
+    if check_lines:
+        print("\n".join(check_lines))
+        print()
     if outcome.error:
         print(f"── 狀態：{outcome.status} ──", file=sys.stderr)
         print(outcome.error, file=sys.stderr)
@@ -282,7 +329,11 @@ def cmd_run(cfg: Config, goal: str) -> int:
     return EXIT_OK if outcome.status == STATUS_COMPLETED else EXIT_FAIL
 
 
+# ---------------------------------------------------------------- main
+
+
 def main(argv: list[str] | None = None) -> int:
+    """CLI 進入點，回傳結束代碼。"""
     parser = build_parser()
     args = parser.parse_args(argv)
     if getattr(args, "max_steps", None) is not None and args.max_steps <= 0:

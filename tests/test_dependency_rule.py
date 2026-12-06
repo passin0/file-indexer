@@ -1,3 +1,5 @@
+"""依賴規則：core/ 不得 import LangChain 或 Ollama。"""
+
 from __future__ import annotations
 
 import ast
@@ -8,6 +10,7 @@ FORBIDDEN = ("langchain", "langchain_ollama", "langchain_core", "langgraph", "ol
 
 
 def imported_modules(path: Path) -> set[str]:
+    """回傳檔案中所有 import 的頂層模組名稱。"""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     names: set[str] = set()
     for node in ast.walk(tree):
@@ -37,6 +40,7 @@ def test_core_source_has_no_llm_strings():
 
 
 def test_core_does_not_import_project_modules_outside_core():
+    """core 只能用標準函式庫與 pypdf：不得 import config、agent、cli。"""
     offenders = {}
     for p in CORE.glob("*.py"):
         tree = ast.parse(p.read_text(encoding="utf-8"))
