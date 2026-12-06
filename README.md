@@ -155,7 +155,7 @@ $ podman run --rm --entrypoint python file-indexer -m pytest -q
 123 passed, 2 skipped
 ```
 
-（之後陸續補了測試，現在是 226 passed, 2 skipped；另有 eval 的 68 個測試在主機上執行。）
+（之後陸續補了測試，現在是 226 passed, 2 skipped；另有 eval 的 73 個測試在主機上執行。）
 
 - 這次 run 沒有呼叫 parse_content。`scan_0412.pdf` 其實是損壞的檔案，agent 沒有先解析就依檔名放進 Papers，違反 prompt 的規則 3；`doc1.txt` 也是猜中的。依內文分類目前不會發生。
 - 「── Agent 回覆 ──」是模型寫的摘要，內容與用詞每次可能不同。底下的 run_id、狀態、搬移筆數、trace 檔、還原指令，是由程式算出來的。
@@ -232,6 +232,7 @@ file_indexer/
 | `eval/arms_x13.json`、`arms_x4.json`、`arms_x5.json` | 實驗組：換模型與 context、loop guard、planning |
 | `eval/score.py` | 評一個 run（M1～M5、讀過比例等） |
 | `eval/aggregate.py` | 依實驗組加總；有 plan 事件時另外輸出 planning 的指標 |
+| `eval/extra_metrics.py` | 補充指標：讀過比例、執行階段找不到檔案的次數、計畫中不存在與重複的項目、規劃階段的 LLM 呼叫、各次 run 之間有差異的案例 |
 
 E01～E05 用 `examples/workspace_template/`。腳本會在每個 run 之前自動把對應的工作區複製到 `./demo_workspace`，run 結束後評分、undo，並確認工作區已還原。
 
@@ -247,6 +248,7 @@ ARMS_JSON=eval/arms_x5.json ./scripts/run_eval_arms.sh --arms P1 --reps 4 --runs
 
 # 4. 加總
 python3 -I eval/aggregate.py --runs results/planning --json results/planning/summary.json
+python3 -I eval/extra_metrics.py --runs results/planning
 ```
 
 - 任務結束前檢查的 off／on 對照用 `./scripts/run_eval.sh`（結果在 `results/final_check/`），加總用 `python3 -I eval/aggregate.py --legacy results/final_check --condition off`（`on` 同理）。
