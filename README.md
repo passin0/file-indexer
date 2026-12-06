@@ -232,7 +232,7 @@ file_indexer/
 | `eval/arms_x13.json`、`arms_x4.json`、`arms_x5.json` | 實驗組：換模型與 context、loop guard、planning |
 | `eval/score.py` | 評一個 run（M1～M5、讀過比例等） |
 | `eval/aggregate.py` | 依實驗組加總；有 plan 事件時另外輸出 planning 的指標 |
-| `eval/extra_metrics.py` | 補充指標：讀過比例、執行階段找不到檔案的次數、計畫中不存在與重複的項目、規劃階段的 LLM 呼叫、各次 run 之間有差異的案例 |
+| `eval/extra_metrics.py` | 補充指標：讀過比例、執行階段找不到檔案的次數、計畫中不存在與重複的項目、規劃階段的 LLM 呼叫、各次 run 之間有差異的案例、檢查階段的工具呼叫與執行／略過的 run 數、被擋的呼叫、淨搬移；兩種腳本的目錄結構都支援 |
 
 E01～E05 用 `examples/workspace_template/`。腳本會在每個 run 之前自動把對應的工作區複製到 `./demo_workspace`，run 結束後評分、undo，並確認工作區已還原。
 
@@ -243,14 +243,26 @@ podman build -t file-indexer .
 # 2.（選用）先確認模型在指定的 context 長度下全部放進 GPU
 ./scripts/gpu_check.sh "qwen3:8b 8192"
 
-# 3. 執行：例如 planning 的實驗組 P1，每個案例 4 次；--dry-run 只印步驟
-ARMS_JSON=eval/arms_x5.json ./scripts/run_eval_arms.sh --arms P1 --reps 4 --runs-dir results/planning
+# 3. 執行：每個案例 4 次；--dry-run 只印步驟
+#    基準組 A0（原流程）
+ARMS_JSON=eval/arms_x13.json ./scripts/run_eval_arms.sh --arms A0 --reps 4 --runs-dir results/planning
+#    planning 的 P1，以及 P1 加上規劃階段 thinking 的 P3
+ARMS_JSON=eval/arms_x5.json ./scripts/run_eval_arms.sh --arms "P1 P3" --reps 4 --runs-dir results/planning
 
 # 4. 加總
 python3 -I eval/aggregate.py --runs results/planning --json results/planning/summary.json
 python3 -I eval/extra_metrics.py --runs results/planning
 ```
 
-- 任務結束前檢查的 off／on 對照用 `./scripts/run_eval.sh`（結果在 `results/final_check/`），加總用 `python3 -I eval/aggregate.py --legacy results/final_check --condition off`（`on` 同理）。
+- 任務結束前檢查的 off／on 對照用 `./scripts/run_eval.sh`（結果在 `results/final_check/`），加總用 `python3 -I eval/aggregate.py --legacy results/final_check --condition off`（`on` 同理），補充指標用 `python3 -I eval/extra_metrics.py --runs results/final_check`。
 - 評估程式只用標準函式庫，在主機上執行；它們的測試：`python3 -I -m unittest discover -s eval -t . -p 'test_*.py'`。
 - 耗時參考（8 GB 顯示卡、`qwen3:8b`）：每個 run 平均約 12 秒（原流程）到 58 秒（planning 加 thinking），12 個案例 × 4 次合計約 10～47 分鐘，不含每個 run 前後準備工作區與 undo 的時間。
+
+### 報告數據與程式版本
+
+作業報告中的數據，是在同步到這個公開版之前的開發版本上產生的。和公開版目前的程式相比：
+
+- `src/` 的程式邏輯相同。開發版和公開版逐檔比對過去掉 docstring 後的語法樹，完全一致，差異只在註解與 docstring。
+- 基準組 A0 執行時，程式還沒有 loop guard 與 planning。兩者在目前的程式中預設都是 off：loop guard 關閉時不加 middleware，相同的重試照常執行，trace 不多欄位（`tests/test_loop_guard.py` 的 `test_g08_off_unchanged`）；planning 關閉時一樣綁定 6 個工具、第一則訊息就是使用者指令，trace 不多欄位（`tests/test_planning.py` 的 `test_p08_off_unchanged`）。兩項功能各自加入後，都以功能關閉重跑過 E01 一次，LLM 回應和 A0 相同。
+- P1 執行之後才加入 `PLANNING_CONTEXT`（預設 `plan_only`）與 `PLANNING_REASONING`（預設 `off`）。在預設值下，執行階段收到的訊息和規劃階段使用的 LLM 參數都和 P1 執行時相同（`test_p02_ok_plan_sent_without_plan_dialogue`、`test_t02_reasoning_off_single_llm`），差別只是 trace 的 `plan` 事件多了 `context`、`reasoning` 兩個欄位。
+- P3 執行時的程式和目前相同。

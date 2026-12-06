@@ -89,7 +89,7 @@ class ArmMetrics(unittest.TestCase):
             write_run(arm / "E01" / "rep_1", *planning_run("完成"))
             write_run(arm / "E01" / "rep_2", *planning_run("完成"))
             write_run(arm / "E01" / "rep_3", *planning_run("已完成"))  # 只有文字不同
-            a = em.arm_metrics(arm, {"E01": CASE}, WORKSPACES)
+            a = em.collect(Path(tmp), {"E01": CASE}, WORKSPACES)["P1"]
         self.assertEqual(a["runs"], 3)
         self.assertEqual((a["varied_cases"], a["varied_calls_cases"]), (["E01"], []))
         self.assertEqual((a["read"], a["moved"], a["plan_runs"]), (6, 9, 3))
@@ -103,11 +103,48 @@ class ArmMetrics(unittest.TestCase):
             arm = Path(tmp) / "P1"
             write_run(arm / "E01" / "rep_1", t1, log)
             write_run(arm / "E01" / "rep_2", t2, log)
-            a = em.arm_metrics(arm, {"E01": CASE}, WORKSPACES)
+            a = em.collect(Path(tmp), {"E01": CASE}, WORKSPACES)["P1"]
         self.assertEqual(a["varied_cases"], [])
 
     def test_missing_runs_dir(self):
         self.assertEqual(em.main(["--runs", str(REPO / "no_such_dir")]), 2)
+
+    def test_net_moves_counts_undo(self):
+        trace, log = planning_run()
+        log = log + [{"seq": 5, "run_id": RUN_ID, "op": "undo", "target_seq": 3}]  # notes.md 被還原
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / "run"
+            write_run(d, trace, log)
+            m = em.run_metrics(d, CASE, WORKSPACES["tiny"]["files"])
+        self.assertEqual(m["net_moves"], 2)
+
+
+class CheckAndGuard(unittest.TestCase):
+    def legacy_run(self, d: Path, final_check: str, check_tool_calls: int) -> None:
+        trace = [{"event": "run_start", "run_id": RUN_ID},
+                 {"event": "run_end", "status": "completed", "final_check": final_check, "check_tool_calls": check_tool_calls}]
+        write_run(d, trace, [])
+
+    def test_run_eval_layout_groups_by_condition(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.legacy_run(root / "E01" / "off_1", "off", 0)
+            self.legacy_run(root / "E01" / "on_1", "done", 2)
+            self.legacy_run(root / "E01" / "on_2", "skipped", 0)
+            res = em.collect(root, {"E01": CASE}, WORKSPACES)
+        self.assertEqual(sorted(res), ["off", "on"])
+        self.assertEqual(res["off"]["final_check"], {})
+        self.assertEqual(res["on"]["final_check"], {"done": 1, "skipped": 1})
+        self.assertEqual(res["on"]["check_tool_calls"], 2)
+
+    def test_blocked_calls(self):
+        trace = [{"event": "run_start", "run_id": RUN_ID},
+                 {"event": "run_end", "status": "max_steps", "final_check": "off", "blocked_calls": 7}]
+        with tempfile.TemporaryDirectory() as tmp:
+            write_run(Path(tmp) / "L1" / "E01" / "rep_1", trace, [])
+            write_run(Path(tmp) / "L1" / "E01" / "rep_2", trace[:1], [])  # loop guard off：沒有 blocked_calls 欄位
+            a = em.collect(Path(tmp), {"E01": CASE}, WORKSPACES)["L1"]
+        self.assertEqual(a["blocked_calls"], 7)
 
 
 if __name__ == "__main__":
