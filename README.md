@@ -7,6 +7,9 @@
 - 只搬移檔案、建立資料夾：不刪除、不覆蓋，也不修改檔案內容。
 - 除了 Ollama，全部在 Podman 容器內執行。容器只看得到掛載進去的那一個資料夾。
 - 使用說明：[guide.md](guide.md)
+- 專案規劃（需求、架構、技術選擇）：[documents/project_plan.md](documents/project_plan.md)
+- 技術報告（設計、Tool、Memory、部署、效能與限制）：[documents/technical_report.md](documents/technical_report.md)
+- 自我評估報告（測試案例、結果與檢討）：[documents/self_evaluation.md](documents/self_evaluation.md)
 
 ---
 
@@ -20,6 +23,8 @@
 | GPU | 建議 8 GB 以上的 VRAM（開發機：RTX 4060 Ti 8 GB，模型 100% 跑在 GPU）。沒有 GPU 也能執行，但會慢很多 |
 | 開發環境 | Windows + WSL2（Ubuntu），專案放在 WSL 檔案系統內，不要放在 `/mnt/c` |
 
+套件相依性：Python 套件列在 `requirements.txt`（`==` 釘住版本：LangChain、langchain-ollama、pypdf、pytest 與主要間接依賴），在建置 image 時安裝，host 不需要另外安裝 Python 套件。執行評估腳本另外需要 host 上的 `python3`（只用標準函式庫）。
+
 ## 2. 安裝
 
 1. 安裝 Ollama：依 <https://ollama.com/download> 的說明安裝，並確認服務在執行（`systemctl status ollama`）。不需要把 Ollama 改成聽 `0.0.0.0`。
@@ -32,7 +37,7 @@
 3. 取得程式：
 
    ```bash
-   git clone <repo 網址> file_indexer
+   git clone https://github.com/passin0/file-indexer.git file_indexer
    cd file_indexer
    ```
 
@@ -112,7 +117,7 @@ podman run --rm --entrypoint python file-indexer -m pytest -q
 
 ## 5. 預期輸出
 
-以下是 2026-11-19 在全新 clone 上執行的實際輸出（demo 工作區剛重置）：
+以下是 2026-12-24 在全新 clone 上執行的實際輸出（demo 工作區剛重置）：
 
 ```
 $ podman run --rm --network=host -v "$PWD/demo_workspace:/workspace" file-indexer check
@@ -138,24 +143,24 @@ $ podman run --rm --network=host -v "$PWD/demo_workspace:/workspace" file-indexe
 - `Papers/summary.txt` → 已在 `Papers` 目錄中，無需移動
 - `summary.txt` → 已存在 `Papers/summary.txt`，無法覆蓋
 
-所有文件已按類別整理完成。
+已完成整理。
 
-run_id：20261119-142434-f106
+run_id：20261224-124247-7eb4
 狀態：completed
 本次 run 的搬移筆數：6
-trace 檔：workspace/.file_indexer/runs/20261119-142434-f106.jsonl
-還原指令：undo --run 20261119-142434-f106
+trace 檔：workspace/.file_indexer/runs/20261224-124247-7eb4.jsonl
+還原指令：undo --run 20261224-124247-7eb4
 
 $ podman run --rm -v "$PWD/demo_workspace:/workspace" file-indexer undo
-run：20261119-142434-f106
+run：20261224-124247-7eb4
 已還原的 seq：[7, 6, 5, 4, 3, 2, 1]
 還原完成。
 
 $ podman run --rm --entrypoint python file-indexer -m pytest -q
-123 passed, 2 skipped
+226 passed, 2 skipped
 ```
 
-（之後陸續補了測試，現在是 226 passed, 2 skipped；另有 eval 的 73 個測試在主機上執行。）
+另有 76 個評估程式的測試在主機上執行（指令見第 10 節）。
 
 - 這次 run 沒有呼叫 parse_content。`scan_0412.pdf` 其實是損壞的檔案，agent 沒有先解析就依檔名放進 Papers，違反 prompt 的規則 3；`doc1.txt` 也是猜中的。依內文分類目前不會發生。
 - 「── Agent 回覆 ──」是模型寫的摘要，內容與用詞每次可能不同。底下的 run_id、狀態、搬移筆數、trace 檔、還原指令，是由程式算出來的。
@@ -217,10 +222,19 @@ file_indexer/
 ├── tests/                          pytest（不需要 Ollama）
 ├── eval/                           評估：案例、評分、加總、工作區產生器、eval/tests/
 ├── examples/workspace_template/    demo 樣板（10 個檔案，內容自行撰寫）
-└── scripts/                        reset_demo.sh · run_eval.sh · run_eval_arms.sh · gpu_check.sh
+├── scripts/                        reset_demo.sh · run_eval.sh · run_eval_arms.sh · gpu_check.sh
+└── documents/                      專案規劃 · 技術報告 · 自我評估
 ```
 
 ## 10. 重現評估
+
+自我評估報告第 2 節的測試結果，是用目前的程式執行下列指令得到的：
+
+```bash
+./scripts/run_eval_arms.sh --arms A0 --reps 4 --runs-dir results/final
+python3 -I eval/aggregate.py --runs results/final --json results/final/summary.json
+python3 -I eval/extra_metrics.py --runs results/final
+```
 
 評估用 12 個案例（E01～E12）× 每組設定 4 次，所有指標都由程式從 trace、action log 和最後的目錄樹計算，評估程式本身不做人工判讀。報告中，摘要一致（M4）有一部分 run 另外經過人工複查：評分程式會把摘要裡說明用的「→」行誤判為宣稱搬移。需要本機的 Ollama 與 GPU；結果寫到 `results/`（已列在 `.gitignore`），不放在 repo 內。
 
@@ -260,7 +274,7 @@ python3 -I eval/extra_metrics.py --runs results/planning
 
 ### 報告數據與程式版本
 
-作業報告中的數據，是在同步到這個公開版之前的開發版本上產生的。和公開版目前的程式相比：
+自我評估報告第 3～5 節的比較實驗數據，是在同步到這個公開版之前的開發版本上產生的。和公開版目前的程式相比：
 
 - `src/` 的程式邏輯相同。開發版和公開版逐檔比對過去掉 docstring 後的語法樹，完全一致，差異只在註解與 docstring。
 - 基準組 A0 執行時，程式還沒有 loop guard 與 planning。兩者在目前的程式中預設都是 off：loop guard 關閉時不加 middleware，相同的重試照常執行，trace 不多欄位（`tests/test_loop_guard.py` 的 `test_g08_off_unchanged`）；planning 關閉時一樣綁定 6 個工具、第一則訊息就是使用者指令，trace 不多欄位（`tests/test_planning.py` 的 `test_p08_off_unchanged`）。兩項功能各自加入後，都以功能關閉重跑過 E01 一次，LLM 回應和 A0 相同。
