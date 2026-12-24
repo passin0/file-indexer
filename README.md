@@ -162,7 +162,7 @@ $ podman run --rm --entrypoint python file-indexer -m pytest -q
 
 另有 76 個評估程式的測試在主機上執行（指令見第 10 節）。
 
-- 這次 run 沒有呼叫 parse_content。`scan_0412.pdf` 其實是損壞的檔案，agent 沒有先解析就依檔名放進 Papers，違反 prompt 的規則 3；`doc1.txt` 也是猜中的。依內文分類目前不會發生。
+- 這次 run 沒有呼叫 parse_content。`scan_0412.pdf` 其實是損壞的檔案，agent 沒有先解析就依檔名放進 Papers，違反 prompt 的規則 3；`doc1.txt` 也是猜中的。這次 run 沒有依內文分類（整體比例見自我評估報告）。
 - 「── Agent 回覆 ──」是模型寫的摘要，內容與用詞每次可能不同。底下的 run_id、狀態、搬移筆數、trace 檔、還原指令，是由程式算出來的。
 - **run_id 的時間是 UTC，比台灣時間晚 8 小時。** 所有時間戳記（`ts`、`updated_at`、`indexed_at`）也都是 UTC。
 - pytest 以 root 執行時，有 2 個檔案權限測試會 skip（root 不受檔案權限限制）。以非 root 執行時全部通過：`podman run --rm --user 65534:65534 -e HOME=/tmp --entrypoint python file-indexer -m pytest -q -p no:cacheprovider`。
@@ -274,7 +274,7 @@ python3 -I eval/extra_metrics.py --runs results/planning
 
 ### 報告數據與程式版本
 
-自我評估報告第 3～5 節的比較實驗數據，是在同步到這個公開版之前的開發版本上產生的。和公開版目前的程式相比：
+自我評估報告第 3 節的比較實驗數據，是在同步到這個公開版之前的開發版本上產生的。和公開版目前的程式相比：
 
 - `src/` 的程式邏輯相同。開發版和公開版逐檔比對過去掉 docstring 後的語法樹，完全一致，差異只在註解與 docstring。
 - 基準組 A0 執行時，程式還沒有 loop guard 與 planning。兩者在目前的程式中預設都是 off：loop guard 關閉時不加 middleware，相同的重試照常執行，trace 不多欄位（`tests/test_loop_guard.py` 的 `test_g08_off_unchanged`）；planning 關閉時一樣綁定 6 個工具、第一則訊息就是使用者指令，trace 不多欄位（`tests/test_planning.py` 的 `test_p08_off_unchanged`）。兩項功能各自加入後，都以功能關閉重跑過 E01 一次，LLM 回應和 A0 相同。

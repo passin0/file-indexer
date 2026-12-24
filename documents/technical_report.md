@@ -17,22 +17,19 @@ File Indexer 讓使用者用一句自然語言整理一個資料夾。agent 由�
 ## 2. 系統架構
 
 ```text
-┌─ host ───────────────────────────────────────────────────────────────┐
-│  Ollama（127.0.0.1:11434，qwen3:8b，GPU）                            │
-│        ▲ HTTP（只有 check、run 使用 --network=host）                 │
-│  ┌─ Podman 容器（python:3.12-slim）──────────────────────────────┐   │
-│  │  cli.py ─ check · run · scan · search · undo · index · log    │   │
-│  │     │ run                          │ 其他子指令（不經 LLM）   │   │
-│  │     ▼                              │                          │   │
-│  │  agent/  runner · tools · llm · prompts · trace               │   │
-│  │     │ tool call                    │                          │   │
-│  │     ▼                              ▼                          │   │
-│  │  core/   workspace（sandbox）· ops · store · result           │   │
-│  └─────────────────────────┬─────────────────────────────────────┘   │
-│        volume 掛載         ▼                                         │
-│  使用者的資料夾 ＝ /workspace                                        │
-│      └─ .file_indexer/  index.json · action_log.jsonl · runs/        │
-└──────────────────────────────────────────────────────────────────────┘
+host
+├─ Ollama（127.0.0.1:11434，qwen3:8b，GPU）
+│        ▲ HTTP（只有 check、run 使用 --network=host）
+└─ Podman 容器（python:3.12-slim）
+     cli.py ─ check · run · scan · search · undo · index · log
+        ├─ run ──▶ agent/  runner · tools · llm · prompts · trace
+        │                     │ tool call
+        │                     ▼
+        └─ 其他子指令 ──▶ core/  workspace（sandbox）· ops · store · result
+                              │ volume 掛載
+                              ▼
+     使用者的資料夾 ＝ /workspace
+        └─ .file_indexer/  index.json · action_log.jsonl · runs/
 ```
 
 ## 3. 元件架構

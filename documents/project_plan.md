@@ -85,6 +85,27 @@
 | Feat-07 | 錯誤攔截與自我調整：失敗時記錄並繼續 | 以損壞、不支援的檔案驗證 | 部分：錯誤不中斷流程；模型有時重複嘗試到步數上限 |
 | Feat-08 | 任務結束前檢查異動後的索引與檔案狀態 | 能偵測到分類或檔案資訊的變更 | 部分：已實作、能偵測（由自動測試驗證）；實驗中模型收到檢查結果後沒有修正，預設關閉（`AGENT_FINAL_CHECK=on` 開啟） |
 
+### 6.1 需求追溯：需求 → 元件 → 實作 → 驗證
+
+模組路徑省略 `src/file_indexer/`；測試檔在 `tests/`；E 編號是[自我評估報告](self_evaluation.md)的測試案例。
+
+| 需求 | 架構元件 | 實作模組 | 自動測試 | 評估案例 | 結果 |
+|---|---|---|---|---|---|
+| Feat-01 掃描 | 檔案操作層 | `core/ops.py` `scan_files` | `test_ops.py` | E01～E12 | 完成 |
+| Feat-02 解析 | 檔案操作層 | `core/ops.py` `parse_content` | `test_ops.py` | E02、E08、E11 | 完成；模型不一定呼叫 |
+| Feat-03 分類動作 | Agent 層＋工具 | `agent/runner.py`、`core/ops.py` `move_file` | `test_ops.py`、`test_agent_tools.py` | E01、E05、E06、E11 | 可執行；正確率未達標 |
+| Feat-04 自然語言提示 | Agent 層 | `agent/prompts.py`、`agent/runner.py` | 由評估案例驗證 | E04、E07、E09、E12 | 部分 |
+| Feat-05 索引與 undo log | 檔案操作層 | `core/store.py`、`core/ops.py` | `test_store.py`、`test_undo.py`、`test_concurrency.py` | 每個 run 後 undo：48/48 | 完成 |
+| Feat-06 搜尋 | 檔案操作層＋CLI | `core/ops.py` `search_index`、`cli.py` | `test_ops.py` | E10 | 完成 |
+| Feat-07 錯誤攔截 | 工具轉接層 | `core/result.py`、`agent/tools.py` | `test_ops.py`、`test_agent_tools.py` | E02、E03、E08 | 部分 |
+| Feat-08 結束前檢查 | Agent 層（選用） | `agent/final_check.py` | `test_final_check.py` | 比較實驗（自我評估第 3 節） | 部分；預設關閉 |
+| NFR-01 反應時間 | 全系統 | — | — | 48 次平均 11.1 秒 | 達成 |
+| NFR-02 可靠度 | 工具轉接層、runner | `agent/tools.py`、`agent/runner.py` | `test_agent_tools.py` | E02、E11 | 達成 |
+| NFR-03 安全性 | 路徑 sandbox、容器 | `core/workspace.py`、`core/ops.py` | `test_workspace.py`、`test_undo.py` | E06、E09（越界時仍可還原） | 達成 |
+| NFR-04 可用性 | CLI | `cli.py` | 全新 clone 依 README 操作 | — | 達成 |
+| NFR-05 可維護性 | 分層 | `core/`、`agent/` | `test_dependency_rule.py` | — | 達成 |
+| NFR-06 部署 | 容器 | `Containerfile` | 容器內執行 pytest | 全部案例在容器內 | 達成 |
+
 ## 7. 非功能性需求
 
 | 編號 | 需求 | 做法 | 狀態 |
@@ -115,20 +136,16 @@
 
 ```text
 使用者 ──指令──▶ CLI
-                  │  run                              scan／search／undo／index／log
-                  ▼                                              │（不經過 LLM）
-        ┌─────────────────────┐        HTTP        ┌──────────┐  │
-        │ agent/  ReAct 迴圈  │ ◀────────────────▶ │ Ollama   │  │
-        │ prompt · runner     │                    │ qwen3:8b │  │
-        │ trace               │                    └──────────┘  │
-        └─────────┬───────────┘                                  │
+                  ├─ scan／search／undo／index／log ─────────────┐（不經過 LLM）
+                  │ run                                          │
+                  ▼                                              │
+        agent/  ReAct 迴圈 · prompt · trace                      │
+                  │  ◀── HTTP ──▶  Ollama（host，qwen3:8b）      │
                   │ 6 個工具（tool calling）                     │
                   ▼                                              ▼
-        ┌──────────────────────────────────────────────────────────────┐
-        │ core/  路徑 sandbox · 檔案操作 · 索引 · action log（不含 LLM）│
-        └──────────────────────────────┬───────────────────────────────┘
-                                       ▼
-                     /workspace（使用者掛載的資料夾）與 .file_indexer/
+        core/   路徑 sandbox · 檔案操作 · 索引 · action log（不含 LLM）
+                  ▼
+        /workspace（使用者掛載的資料夾）與 .file_indexer/
 ```
 
 為什麼是 ReAct：要先掃描才知道有哪些檔案與資料夾，讀過才知道內容，搬移失敗要依錯誤調整，這些分支無法事先排定。作業三另外實作並量測了「先規劃再執行」（`AGENT_PLANNING=on`），它以分類正確率與時間換取較少的越界，因此保留為選項、預設關閉。
