@@ -94,6 +94,44 @@ File Indexer 讓使用者用一句自然語言整理一個資料夾。agent 由�
 | 任務結束前檢查 | `AGENT_FINAL_CHECK=on` | 主階段完成後，程式重建索引並算出事實（本次搬移、沒讀就搬的檔案、失敗的呼叫、沒異動的檔案），交給 agent 對照修正，最多 10 輪 |
 | 重複呼叫阻擋 | `AGENT_LOOP_GUARD=on` | 工具與參數和先前失敗的呼叫完全相同時不執行，回 `REPEATED_CALL`；任何變更成功後清空紀錄 |
 
+Planning 開啟時的流程：
+
+```text
+指令 ─▶ 規劃階段（只綁定 scan／parse／search，最多 25 輪）
+          └─▶ JSON 計畫 ──格式檢查──┬─ 通過 ─▶ 執行階段（6 個工具，收到「指令＋計畫」）─▶ 摘要
+                                    └─ 無效／超過步數 ─▶ 退回 4.1 的預設流程
+```
+
+計畫的格式：
+
+```json
+{"folders": ["要建立的資料夾"],
+ "moves": {"目的資料夾": ["檔案路徑"]},
+ "skip": ["不搬的檔案"],
+ "reasons": {"檔案路徑": "簡短理由"}}
+```
+
+程式只檢查格式，不檢查檔案是否存在、也不修正內容；執行時的錯誤仍由各工具回報。
+
+### 4.3 Trace 格式與實際範例
+
+每行一個 JSON 事件：`run_start`、`llm_call`（token 數、回覆、tool_calls）、`tool_call`（參數、是否成功、錯誤代碼、結果前 1000 字元）、`run_end`（狀態、耗時、呼叫次數、最終回覆）；選用功能另有 `plan`、`final_check`。以下是最終版評估中「把 summary.txt 搬到 Papers 資料夾」的一次執行（省略時間戳記與部分欄位），同時示範錯誤回饋如何影響下一步，以及一個模型判斷失敗的例子：
+
+```jsonl
+{"event":"run_start","goal":"把 summary.txt 搬到 Papers 資料夾","model":"qwen3:8b","num_ctx":8192,"max_steps":30}
+{"event":"llm_call","step":1,"input_tokens":820,"output_tokens":29,"tool_calls":[{"name":"move_file","args":{"src":"summary.txt","dst_dir":"Papers"}}]}
+{"event":"tool_call","step":1,"name":"move_file","ok":false,"error_code":"ALREADY_EXISTS",
+ "result":"目標已有另一個同名檔案：Papers/summary.txt。不會覆蓋；請跳過這個檔案或換一個資料夾"}
+{"event":"llm_call","step":2,"input_tokens":913,"tool_calls":[{"name":"create_folder","args":{"path":"Papers/Summaries"}}]}
+{"event":"tool_call","step":2,"name":"create_folder","ok":true}
+{"event":"llm_call","step":3,"input_tokens":988,"tool_calls":[{"name":"move_file","args":{"src":"summary.txt","dst_dir":"Papers/Summaries"}}]}
+{"event":"tool_call","step":3,"name":"move_file","ok":true}
+{"event":"llm_call","step":4,"input_tokens":1068,"content":"已將 `summary.txt` 搬到 `Papers/Summaries` 資料夾…","tool_calls":[]}
+{"event":"run_end","status":"completed","duration_ms":3607,"llm_calls":4,"tool_calls":3,"tool_errors":1}
+```
+
+沒有檔案被覆蓋，但使用者指定的是 `Papers`，模型選了錯誤訊息中「換一個資料夾」的建議。這說明工具層能保證不破壞資料，不能保證照使用者的意思。
+
 ## 5. LLM 設定
 
 | 項目 | 值 | 說明 |
@@ -127,6 +165,15 @@ File Indexer 讓使用者用一句自然語言整理一個資料夾。agent 由�
 - **參數不修正。** 路徑錯誤、同名衝突只回報原因與下一步建議，例如「請先呼叫 create_folder」。
 - **身分不開放。** `run_id` 與操作者由程式帶入，模型無法指定。
 - **工具說明寫出使用時機。** 例如 `search_index` 註明「整理時以 scan_files 為準」：沒有這句時，模型會逐檔查索引直到步數用完。
+
+工具輸出範例：
+
+```json
+{"ok": true, "data": {"src": "doc1.txt", "dst": "Papers/doc1.txt", "seq": 4}, "error": null}
+{"ok": false, "data": null, "error": {"code": "NOT_FOUND", "message": "目標資料夾不存在：Lectures。請先呼叫 create_folder 建立它"}}
+```
+
+`move_file` 的處理順序：參數驗證 → 兩個路徑各自經過 sandbox → 檢查來源是檔案、目的是資料夾、沒有同名檔 → 搬移 → 更新索引 → 寫入紀錄。任何一步失敗就回復並回傳錯誤。
 
 ## 7. Memory 設計
 
